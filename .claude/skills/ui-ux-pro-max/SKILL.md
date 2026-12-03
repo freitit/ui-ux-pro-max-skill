@@ -120,10 +120,12 @@ Read an existing `MASTER.md` before deciding whether `--force` is justified. Nev
 ```bash
 python scripts/search.py "<query>" --design-system --tokens dtcg
 python scripts/search.py "<query>" --design-system --tokens css
+python scripts/search.py "<query>" --design-system --tokens enterprise
 ```
 
 - `dtcg` prints W3C Design Tokens Community Group JSON (`$value` / `$type`, `color`, `font`, and a `semantic` layer such as `color.primary`, `color.on-primary`, `color.background`, `font.heading`).
 - `css` prints `:root` custom properties using the same names as the bundled design-system token compiler (`--color-primary`, `--font-heading`, …).
+- `enterprise` prints a 3-layer W3C DTCG JSON (`primitive` -> `semantic` -> `component` for `button`, `input`, `card`, `badge`, `modal`), density-aware `spacing`, `themes` (`light`, `dark`, `high-contrast` verified for WCAG AA/AAA contrast), and `$extensions.uupm` metadata.
 - Dark-mode results emit the resolved dark values and record the mode in `$description`.
 - With `--persist`, also write `tokens.json` next to `MASTER.md` (and `tokens.css` when `--tokens css`). Existing files follow the same `--force` / skip-if-exists rules. Token files are master-level only; `--page` overrides do not emit page-specific tokens.
 
@@ -219,7 +221,7 @@ Then synthesize the design system + detailed searches and implement.
 
 ## Output Formats
 
-`--design-system` supports `-f ascii` (default, terminal display), `-f markdown` (documentation), `--json` (machine-readable, includes the raw design system dict plus persistence status), and `--tokens dtcg|css` (W3C Design Tokens JSON or CSS variables; requires `--design-system`).
+`--design-system` supports `-f ascii` (default, terminal display), `-f markdown` (documentation), `--json` (machine-readable, includes the raw design system dict plus persistence status), and `--tokens dtcg|css|enterprise` (W3C Design Tokens JSON, CSS variables, or 3-layer multi-theme enterprise DTCG JSON; requires `--design-system`).
 
 ## Tips for Better Results
 

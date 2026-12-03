@@ -4,7 +4,7 @@
 UI/UX Pro Max Search - BM25 search engine for UI/UX style guides
 Usage: python search.py "<query>" [--domain <domain>] [--stack <stack>] [--max-results 3]
        python search.py "<query>" --design-system [-p "Project Name"]
-       python search.py "<query>" --design-system --tokens dtcg|css
+       python search.py "<query>" --design-system --tokens dtcg|css|enterprise
        python search.py "<query>" --design-system --persist [-p "Project Name"] --output-dir "<project-root>" [--page "dashboard"]
        python search.py "<query>" --design-system --persist --preview [-p "Project Name"] --output-dir "<project-root>"
        python search.py "<query>" --design-system --variance 8 --motion 9 --density 7
@@ -19,8 +19,10 @@ Design dials (1-10, only with --design-system):
   --density    VISUAL_DENSITY: 1=spacious, 10=dense/dashboard; overrides the spacing scale
 
 Token export (only with --design-system):
-  --tokens dtcg  Print W3C Design Tokens JSON (color, font, semantic layers)
-  --tokens css   Print :root CSS variables using the same names generate-tokens.cjs emits
+  --tokens dtcg        Print W3C Design Tokens JSON (color, font, semantic layers)
+  --tokens css         Print :root CSS variables using the same names generate-tokens.cjs emits
+  --tokens enterprise  Print 3-layer W3C DTCG JSON (primitive -> semantic -> component) with
+                       light, dark, and high-contrast WCAG-verified themes and $extensions.uupm
 
 Persistence (Master + Overrides pattern):
   --persist      Save design system to design-system/<project-slug>/MASTER.md
@@ -176,8 +178,8 @@ if __name__ == "__main__":
     parser.add_argument("--preview", action="store_true", help="Write a self-contained preview.html of the generated design system (requires --design-system)")
     parser.add_argument("--lang", help="Set the preview language tag, e.g. ar or he (requires --design-system)")
     parser.add_argument("--direction", choices=["ltr", "rtl"], help="Set the preview text direction (requires --design-system)")
-    parser.add_argument("--tokens", choices=["dtcg", "css"], default=None,
-                        help="Export design tokens as W3C DTCG JSON or CSS variables (requires --design-system)")
+    parser.add_argument("--tokens", choices=["dtcg", "css", "enterprise"], default=None,
+                        help="Export design tokens as W3C DTCG JSON (dtcg), CSS variables (css), or 3-layer multi-theme enterprise DTCG JSON (enterprise) (requires --design-system)")
     # Design dials (1-10), only applied with --design-system
     parser.add_argument("--variance", type=int, choices=range(1, 11), metavar="1-10", help="DESIGN_VARIANCE dial: 1=centered/minimal, 10=bold/asymmetric (only with --design-system)")
     parser.add_argument("--motion", type=int, choices=range(1, 11), metavar="1-10", help="MOTION_INTENSITY dial: 1=subtle, 10=complex; pulls a matching GSAP snippet from motion.csv (only with --design-system)")

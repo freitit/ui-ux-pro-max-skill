@@ -134,10 +134,12 @@ If Master already exists, a new page file is created without changing Master. Ex
 ```bash
 python3 {{SCRIPT_PATH}} "<query>" --design-system --tokens dtcg
 python3 {{SCRIPT_PATH}} "<query>" --design-system --tokens css
+python3 {{SCRIPT_PATH}} "<query>" --design-system --tokens enterprise
 ```
 
 - `dtcg` prints W3C Design Tokens Community Group JSON (`$value` / `$type`, `color`, `font`, and a `semantic` layer such as `color.primary`, `color.on-primary`, `color.background`, `font.heading`).
 - `css` prints `:root` custom properties using the same names `../design-system/scripts/generate-tokens.cjs` emits (`--color-primary`, `--font-heading`, …).
+- `enterprise` prints a 3-layer W3C DTCG JSON (`primitive` -> `semantic` -> `component` for `button`, `input`, `card`, `badge`, `modal`), density-aware `spacing`, `themes` (`light`, `dark`, `high-contrast` verified for WCAG AA/AAA contrast), and `$extensions.uupm` metadata.
 - Dark-mode results emit the resolved dark values and record the mode in `$description`.
 - With `--persist`, also write `tokens.json` next to `MASTER.md` (and `tokens.css` when `--tokens css`). Existing files follow the same `--force` / skip-if-exists rules. Token files are master-level only; `--page` overrides do not emit page-specific tokens.
 
@@ -308,6 +310,7 @@ python3 {{SCRIPT_PATH}} "fintech crypto" --design-system -f markdown
 # Design tokens (requires --design-system)
 python3 {{SCRIPT_PATH}} "fintech crypto" --design-system --tokens dtcg
 python3 {{SCRIPT_PATH}} "fintech crypto" --design-system --tokens css
+python3 {{SCRIPT_PATH}} "fintech crypto" --design-system --tokens enterprise
 ```
 
 ---
