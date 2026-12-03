@@ -15,6 +15,7 @@ Usage:
     result = generate_design_system("SaaS dashboard", "My Project", persist=True, page="dashboard", output_dir="/path/to/project")
 """
 
+import colorsys
 import csv
 import json
 import os
@@ -1181,6 +1182,792 @@ def format_tokens_css(tokens: dict) -> str:
     return css
 
 
+# ============ ENTERPRISE 3-LAYER DTCG TOKENS ============
+_SCALE_STOPS = ("50", "100", "200", "300", "400", "500", "600", "700", "800", "900", "950")
+_SCALE_TARGET_LUMINANCE = (0.94, 0.86, 0.70, 0.50, 0.32, 0.18, 0.10, 0.055, 0.028, 0.015, 0.007)
+_RGB_FUNC_RE = re.compile(
+    r"^rgba?\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)"
+    r"(?:\s*,\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)))?\s*\)$",
+    re.IGNORECASE,
+)
+_ENTERPRISE_FALLBACKS = {
+    "primary": "#2563EB",
+    "secondary": "#64748B",
+    "accent": "#EA580C",
+    "neutral": "#64748B",
+    "destructive": "#DC2626",
+    "success": "#16A34A",
+    "warning": "#D97706",
+    "info": "#0284C7",
+}
+
+
+def _parse_color_rgb(value, bg_rgb=(15, 23, 42)):
+    """Parse #RGB, #RGBA, #RRGGBB, #RRGGBBAA, rgb(...), or rgba(...) into (r, g, b)."""
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+
+    if raw.startswith("#"):
+        hex_part = raw[1:]
+        if not all(ch in "0123456789abcdefABCDEF" for ch in hex_part):
+            return None
+        if len(hex_part) == 3:
+            return tuple(int(ch * 2, 16) for ch in hex_part)
+        if len(hex_part) == 4:
+            r, g, b, a = (int(ch * 2, 16) for ch in hex_part)
+            alpha = a / 255.0
+            return tuple(
+                max(0, min(255, round(ch * alpha + bg_ch * (1.0 - alpha))))
+                for ch, bg_ch in zip((r, g, b), bg_rgb)
+            )
+        if len(hex_part) == 6:
+            return tuple(int(hex_part[i:i + 2], 16) for i in (0, 2, 4))
+        if len(hex_part) == 8:
+            r, g, b, a = (int(hex_part[i:i + 2], 16) for i in (0, 2, 4, 6))
+            alpha = a / 255.0
+            return tuple(
+                max(0, min(255, round(ch * alpha + bg_ch * (1.0 - alpha))))
+                for ch, bg_ch in zip((r, g, b), bg_rgb)
+            )
+        return None
+
+    match = _RGB_FUNC_RE.match(raw)
+    if not match:
+        return None
+    r_f, g_f, b_f, a_f = match.groups()
+    r = max(0.0, min(255.0, float(r_f)))
+    g = max(0.0, min(255.0, float(g_f)))
+    b = max(0.0, min(255.0, float(b_f)))
+    if a_f is None:
+        return (round(r), round(g), round(b))
+    alpha = max(0.0, min(1.0, float(a_f)))
+    return tuple(
+        max(0, min(255, round(ch * alpha + bg_ch * (1.0 - alpha))))
+        for ch, bg_ch in zip((r, g, b), bg_rgb)
+    )
+
+
+def _rgb_to_hex(rgb) -> str:
+    """Format an (r, g, b) tuple as uppercase #RRGGBB."""
+    return "#{:02X}{:02X}{:02X}".format(
+        max(0, min(255, int(round(rgb[0])))),
+        max(0, min(255, int(round(rgb[1])))),
+        max(0, min(255, int(round(rgb[2])))),
+    )
+
+
+def _rgb_relative_luminance(rgb) -> float:
+    """WCAG relative luminance for an (r, g, b) integer tuple."""
+    linear = []
+    for channel in rgb:
+        c = channel / 255.0
+        linear.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _blend_rgb(rgb_a, rgb_b, weight_b: float):
+    """Linear sRGB blend between rgb_a and rgb_b by weight_b in [0, 1]."""
+    w = max(0.0, min(1.0, float(weight_b)))
+    return tuple(
+        max(0, min(255, round(a + (b - a) * w)))
+        for a, b in zip(rgb_a, rgb_b)
+    )
+
+
+def _solve_blend_for_luminance(anchor_rgb, endpoint_rgb, target_y: float):
+    """Binary search blend factor toward endpoint_rgb to hit target_y."""
+    anchor_y = _rgb_relative_luminance(anchor_rgb)
+    endpoint_y = _rgb_relative_luminance(endpoint_rgb)
+    increasing = endpoint_y >= anchor_y
+    lo, hi = 0.0, 1.0
+    best_rgb = anchor_rgb
+    best_diff = abs(anchor_y - target_y)
+    for _ in range(20):
+        mid = (lo + hi) * 0.5
+        cand = _blend_rgb(anchor_rgb, endpoint_rgb, mid)
+        cand_y = _rgb_relative_luminance(cand)
+        diff = abs(cand_y - target_y)
+        if diff < best_diff:
+            best_diff = diff
+            best_rgb = cand
+        if increasing:
+            if cand_y < target_y:
+                lo = mid
+            else:
+                hi = mid
+        else:
+            if cand_y > target_y:
+                lo = mid
+            else:
+                hi = mid
+    return best_rgb
+
+
+def _generate_color_scale(base_color: str, fallback: str = "#2563EB",
+                          neutral: bool = False, bg_rgb=(15, 23, 42)) -> dict:
+    """Generate an anchored, strictly decreasing luminance 50-950 hex scale."""
+    rgb = _parse_color_rgb(base_color, bg_rgb=bg_rgb)
+    if rgb is None:
+        rgb = _parse_color_rgb(fallback, bg_rgb=bg_rgb) or (37, 99, 235)
+
+    h, _base_l, base_s = colorsys.rgb_to_hls(rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0)
+    base_y = _rgb_relative_luminance(rgb)
+
+    if neutral:
+        hue = h if base_s >= 0.02 else 215.0 / 360.0
+        sat = min(base_s, 0.12)
+        anchor_rgb = tuple(max(0, min(255, round(c * 255))) for c in colorsys.hls_to_rgb(hue, 0.50, sat))
+        anchor_idx = None
+    elif 0.04 <= base_y <= 0.75:
+        anchor_idx = min(
+            range(2, 9),
+            key=lambda idx: abs(_SCALE_TARGET_LUMINANCE[idx] - base_y),
+        )
+        anchor_rgb = rgb
+    else:
+        sat = base_s if base_s > 0.02 else 0.0
+        anchor_rgb = tuple(max(0, min(255, round(c * 255))) for c in colorsys.hls_to_rgb(h, 0.50, sat))
+        anchor_idx = None
+
+    anchor_y = _rgb_relative_luminance(anchor_rgb)
+    stop_rgbs = []
+    for idx, target_y in enumerate(_SCALE_TARGET_LUMINANCE):
+        if anchor_idx is not None and idx == anchor_idx:
+            stop_rgbs.append(anchor_rgb)
+        elif target_y >= anchor_y:
+            stop_rgbs.append(_solve_blend_for_luminance(anchor_rgb, (255, 255, 255), target_y))
+        else:
+            stop_rgbs.append(_solve_blend_for_luminance(anchor_rgb, (0, 0, 0), target_y))
+
+    # Monotonic luminance guard after 8-bit quantization
+    for idx in range(1, len(stop_rgbs)):
+        prev_y = _rgb_relative_luminance(stop_rgbs[idx - 1])
+        curr = stop_rgbs[idx]
+        if _rgb_relative_luminance(curr) >= prev_y:
+            r, g, b = curr
+            while _rgb_relative_luminance((r, g, b)) >= prev_y and (r > 0 or g > 0 or b > 0):
+                r = max(0, r - 1)
+                g = max(0, g - 1)
+                b = max(0, b - 1)
+            stop_rgbs[idx] = (r, g, b)
+
+    return {stop: _rgb_to_hex(val) for stop, val in zip(_SCALE_STOPS, stop_rgbs)}
+
+
+def _rgb_distance_sq(rgb_a, rgb_b) -> int:
+    return sum((a - b) ** 2 for a, b in zip(rgb_a, rgb_b))
+
+
+def _best_fg_ref(bg_hex: str, min_ratio: float, hex_lookup: dict,
+                 high_contrast: bool = False) -> tuple:
+    """Pick a primitive color reference achieving >= min_ratio over bg_hex."""
+    candidates = (
+        ("white", "black", "neutral.950", "neutral.50")
+        if high_contrast
+        else ("white", "neutral.950", "black", "neutral.50")
+    )
+    valid = []
+    best = None
+    best_cr = -1.0
+    for ref in candidates:
+        cand_hex = hex_lookup[ref]
+        cr = _contrast_ratio(cand_hex, bg_hex) or 0.0
+        if cr > best_cr:
+            best_cr = cr
+            best = (ref, cand_hex)
+        if cr >= min_ratio:
+            valid.append((ref, cand_hex, cr))
+    if valid:
+        # Prefer pure white/black in high-contrast, or first valid candidate
+        return valid[0][0], valid[0][1]
+    return best
+
+
+def _resolve_brand_role(family: str, target_hex: str, bg_hexes: list,
+                        scales: dict, hex_lookup: dict, min_fg_ratio: float,
+                        min_bg_ratio: float = None, high_contrast: bool = False) -> dict:
+    """Select base, hover, active, and foreground primitive refs satisfying WCAG."""
+    scale = scales[family]
+    target_rgb = _parse_color_rgb(target_hex) or _parse_color_rgb(scale["500"])
+    ordered_indices = sorted(
+        range(len(_SCALE_STOPS)),
+        key=lambda idx: _rgb_distance_sq(_parse_color_rgb(scale[_SCALE_STOPS[idx]]), target_rgb),
+    )
+
+    chosen_idx = None
+    chosen_fg = None
+    for idx in ordered_indices:
+        stop = _SCALE_STOPS[idx]
+        stop_hex = scale[stop]
+        if min_bg_ratio is not None:
+            if any((_contrast_ratio(stop_hex, bg) or 0.0) < min_bg_ratio for bg in bg_hexes):
+                continue
+        fg_ref, fg_hex = _best_fg_ref(stop_hex, min_fg_ratio, hex_lookup, high_contrast=high_contrast)
+        if (_contrast_ratio(fg_hex, stop_hex) or 0.0) >= min_fg_ratio:
+            chosen_idx = idx
+            chosen_fg = (fg_ref, fg_hex)
+            break
+
+    if chosen_idx is None:
+        # Fallback to highest contrast stop (950 on light surfaces, 50 on dark surfaces)
+        avg_bg_y = sum(_relative_luminance(bg) or 0.5 for bg in bg_hexes) / max(1, len(bg_hexes))
+        fallback_indices = range(len(_SCALE_STOPS) - 1, -1, -1) if avg_bg_y >= 0.18 else range(len(_SCALE_STOPS))
+        for idx in fallback_indices:
+            stop_hex = scale[_SCALE_STOPS[idx]]
+            fg_ref, fg_hex = _best_fg_ref(stop_hex, min_fg_ratio, hex_lookup, high_contrast=high_contrast)
+            if (_contrast_ratio(fg_hex, stop_hex) or 0.0) >= min_fg_ratio:
+                chosen_idx = idx
+                chosen_fg = (fg_ref, fg_hex)
+                break
+
+    if chosen_idx is None:
+        chosen_idx = 10 if (sum(_relative_luminance(bg) or 0.5 for bg in bg_hexes) / max(1, len(bg_hexes))) >= 0.18 else 0
+        chosen_fg = _best_fg_ref(scale[_SCALE_STOPS[chosen_idx]], min_fg_ratio, hex_lookup, high_contrast=high_contrast)
+
+    fg_ref, fg_hex = chosen_fg
+    fg_is_light = (_relative_luminance(fg_hex) or 0.0) > 0.5
+    step = 1 if fg_is_light else -1
+
+    def _safe_step(offset: int) -> str:
+        cand_idx = max(0, min(len(_SCALE_STOPS) - 1, chosen_idx + offset))
+        cand_stop = _SCALE_STOPS[cand_idx]
+        cand_hex = scale[cand_stop]
+        fg_ok = (_contrast_ratio(fg_hex, cand_hex) or 0.0) >= min_fg_ratio
+        bg_ok = min_bg_ratio is None or all((_contrast_ratio(cand_hex, bg) or 0.0) >= min_bg_ratio for bg in bg_hexes)
+        if fg_ok and bg_ok:
+            return f"{family}.{cand_stop}"
+        return f"{family}.{_SCALE_STOPS[chosen_idx]}"
+
+    return {
+        "base": f"{family}.{_SCALE_STOPS[chosen_idx]}",
+        "hover": _safe_step(step),
+        "active": _safe_step(step * 2),
+        "foreground": fg_ref,
+    }
+
+
+def _resolve_neutral_stop(candidates: tuple, bg_hexes: list, min_ratio: float,
+                          hex_lookup: dict, fallback: str) -> str:
+    """Return the first neutral/base candidate ref achieving >= min_ratio over all bg_hexes."""
+    for ref in candidates:
+        cand_hex = hex_lookup[ref]
+        if all((_contrast_ratio(cand_hex, bg) or 0.0) >= min_ratio for bg in bg_hexes):
+            return ref
+    return fallback
+
+
+def _resolve_ui_indicator(preferred_families: tuple, target_hex: str, bg_hexes: list,
+                          scales: dict, hex_lookup: dict, min_ratio: float) -> str:
+    """Resolve a focus ring or input border primitive ref achieving >= min_ratio."""
+    target_rgb = _parse_color_rgb(target_hex)
+    for family in preferred_families:
+        scale = scales[family]
+        ref_rgb = target_rgb or _parse_color_rgb(scale["500"])
+        ordered = sorted(
+            _SCALE_STOPS,
+            key=lambda stop: _rgb_distance_sq(_parse_color_rgb(scale[stop]), ref_rgb),
+        )
+        for stop in ordered:
+            cand_hex = scale[stop]
+            if all((_contrast_ratio(cand_hex, bg) or 0.0) >= min_ratio for bg in bg_hexes):
+                return f"{family}.{stop}"
+    white_cr = min(_contrast_ratio("#FFFFFF", bg) or 0.0 for bg in bg_hexes)
+    black_cr = min(_contrast_ratio("#000000", bg) or 0.0 for bg in bg_hexes)
+    return "white" if white_cr >= black_cr else "black"
+
+
+def _build_theme_semantic_colors(theme_name: str, colors: dict, scales: dict,
+                                 hex_lookup: dict, base_color_mode: str) -> tuple:
+    """Build WCAG-verified semantic.color map and audit stats for one theme."""
+    is_hc = theme_name == "high-contrast"
+    dark_polarity = theme_name == "dark" or (is_hc and base_color_mode == "dark")
+    min_text = 7.0 if is_hc else 4.5
+    min_ui = 4.5 if is_hc else 3.0
+
+    if is_hc:
+        if dark_polarity:
+            bg_ref, card_ref, popover_ref, muted_ref = "black", "black", "black", "neutral.900"
+            fg_ref = "white"
+            muted_fg_candidates = ("neutral.200", "neutral.100", "neutral.50", "white")
+            border_candidates = ("neutral.300", "neutral.200", "neutral.100", "neutral.50", "white")
+            fg_fallback = "white"
+        else:
+            bg_ref, card_ref, popover_ref, muted_ref = "white", "white", "white", "neutral.100"
+            fg_ref = "black"
+            muted_fg_candidates = ("neutral.800", "neutral.900", "neutral.950", "black")
+            border_candidates = ("neutral.700", "neutral.800", "neutral.900", "neutral.950", "black")
+            fg_fallback = "black"
+    elif dark_polarity:
+        bg_ref, card_ref, popover_ref, muted_ref = "neutral.950", "neutral.900", "neutral.900", "neutral.800"
+        fg_candidates = ("neutral.50", "white")
+        bg_hex_tmp = [hex_lookup[bg_ref], hex_lookup[card_ref], hex_lookup[muted_ref]]
+        fg_ref = _resolve_neutral_stop(fg_candidates, bg_hex_tmp, min_text, hex_lookup, "white")
+        muted_fg_candidates = ("neutral.400", "neutral.300", "neutral.200", "neutral.100", "neutral.50", "white")
+        border_candidates = ("neutral.700", "neutral.800")
+        fg_fallback = "white"
+    else:
+        bg_ref, card_ref, popover_ref, muted_ref = "neutral.50", "white", "white", "neutral.100"
+        fg_candidates = ("neutral.950", "neutral.900", "black")
+        bg_hex_tmp = [hex_lookup[bg_ref], hex_lookup[card_ref], hex_lookup[muted_ref]]
+        fg_ref = _resolve_neutral_stop(fg_candidates, bg_hex_tmp, min_text, hex_lookup, "black")
+        muted_fg_candidates = ("neutral.500", "neutral.600", "neutral.700", "neutral.800", "neutral.900", "neutral.950", "black")
+        border_candidates = ("neutral.200", "neutral.300")
+        fg_fallback = "black"
+
+    surface_hexes = [hex_lookup[bg_ref], hex_lookup[card_ref], hex_lookup[popover_ref], hex_lookup[muted_ref]]
+    main_bg_hexes = [hex_lookup[bg_ref], hex_lookup[card_ref]]
+
+    muted_fg_ref = _resolve_neutral_stop(
+        muted_fg_candidates, surface_hexes, min_text, hex_lookup, fg_fallback
+    )
+    if is_hc:
+        border_ref = _resolve_neutral_stop(border_candidates, main_bg_hexes, min_ui, hex_lookup, fg_fallback)
+        input_ref = border_ref
+    else:
+        border_ref = border_candidates[0]
+        input_candidates = (
+            ("neutral.500", "neutral.400", "neutral.300", "neutral.200", "neutral.100", "neutral.50", "white")
+            if dark_polarity
+            else ("neutral.400", "neutral.500", "neutral.600", "neutral.700", "neutral.800", "neutral.950", "black")
+        )
+        input_ref = _resolve_neutral_stop(input_candidates, main_bg_hexes, min_ui, hex_lookup, fg_fallback)
+
+    primary_bg_min = 7.0 if is_hc else 3.0
+    secondary_bg_min = 4.5 if is_hc else 3.0
+    destructive_bg_min = min_text  # Used as component.input.error-fg over background/card
+
+    primary_roles = _resolve_brand_role(
+        "primary", colors.get("primary") or _ENTERPRISE_FALLBACKS["primary"],
+        main_bg_hexes, scales, hex_lookup, min_text, min_bg_ratio=primary_bg_min, high_contrast=is_hc,
+    )
+    secondary_roles = _resolve_brand_role(
+        "secondary", colors.get("secondary") or _ENTERPRISE_FALLBACKS["secondary"],
+        main_bg_hexes, scales, hex_lookup, min_text, min_bg_ratio=secondary_bg_min, high_contrast=is_hc,
+    )
+    accent_roles = _resolve_brand_role(
+        "accent", colors.get("accent") or _ENTERPRISE_FALLBACKS["accent"],
+        main_bg_hexes, scales, hex_lookup, min_text, min_bg_ratio=secondary_bg_min, high_contrast=is_hc,
+    )
+    destructive_roles = _resolve_brand_role(
+        "destructive", colors.get("destructive") or _ENTERPRISE_FALLBACKS["destructive"],
+        main_bg_hexes, scales, hex_lookup, min_text, min_bg_ratio=destructive_bg_min, high_contrast=is_hc,
+    )
+    success_roles = _resolve_brand_role(
+        "success", _ENTERPRISE_FALLBACKS["success"],
+        main_bg_hexes, scales, hex_lookup, min_text, min_bg_ratio=secondary_bg_min, high_contrast=is_hc,
+    )
+    warning_roles = _resolve_brand_role(
+        "warning", _ENTERPRISE_FALLBACKS["warning"],
+        main_bg_hexes, scales, hex_lookup, min_text, min_bg_ratio=secondary_bg_min, high_contrast=is_hc,
+    )
+    info_roles = _resolve_brand_role(
+        "info", _ENTERPRISE_FALLBACKS["info"],
+        main_bg_hexes, scales, hex_lookup, min_text, min_bg_ratio=secondary_bg_min, high_contrast=is_hc,
+    )
+
+    ring_ref = _resolve_ui_indicator(
+        ("primary", "info", "neutral"),
+        colors.get("ring") or hex_lookup[primary_roles["base"]],
+        main_bg_hexes, scales, hex_lookup, min_ui,
+    )
+
+    role_refs = {
+        "background": bg_ref,
+        "foreground": fg_ref,
+        "card": card_ref,
+        "card-foreground": fg_ref,
+        "popover": popover_ref,
+        "popover-foreground": fg_ref,
+        "muted": muted_ref,
+        "muted-foreground": muted_fg_ref,
+        "primary": primary_roles["base"],
+        "primary-hover": primary_roles["hover"],
+        "primary-active": primary_roles["active"],
+        "primary-foreground": primary_roles["foreground"],
+        "secondary": secondary_roles["base"],
+        "secondary-hover": secondary_roles["hover"],
+        "secondary-foreground": secondary_roles["foreground"],
+        "accent": accent_roles["base"],
+        "accent-hover": accent_roles["hover"],
+        "accent-foreground": accent_roles["foreground"],
+        "destructive": destructive_roles["base"],
+        "destructive-hover": destructive_roles["hover"],
+        "destructive-foreground": destructive_roles["foreground"],
+        "success": success_roles["base"],
+        "success-foreground": success_roles["foreground"],
+        "warning": warning_roles["base"],
+        "warning-foreground": warning_roles["foreground"],
+        "info": info_roles["base"],
+        "info-foreground": info_roles["foreground"],
+        "border": border_ref,
+        "input": input_ref,
+        "ring": ring_ref,
+    }
+
+    text_pairs = (
+        ("foreground", "background"),
+        ("card-foreground", "card"),
+        ("popover-foreground", "popover"),
+        ("muted-foreground", "muted"),
+        ("muted-foreground", "background"),
+        ("muted-foreground", "card"),
+        ("primary-foreground", "primary"),
+        ("primary-foreground", "primary-hover"),
+        ("primary-foreground", "primary-active"),
+        ("secondary-foreground", "secondary"),
+        ("secondary-foreground", "secondary-hover"),
+        ("accent-foreground", "accent"),
+        ("accent-foreground", "accent-hover"),
+        ("destructive-foreground", "destructive"),
+        ("destructive-foreground", "destructive-hover"),
+        ("success-foreground", "success"),
+        ("warning-foreground", "warning"),
+        ("info-foreground", "info"),
+        ("destructive", "background"),
+        ("destructive", "card"),
+    )
+    ui_pairs = [
+        ("ring", "background"),
+        ("ring", "card"),
+        ("input", "background"),
+        ("input", "card"),
+        ("primary", "background"),
+        ("primary", "card"),
+    ]
+    if is_hc:
+        ui_pairs.extend([("border", "background"), ("border", "card")])
+
+    min_verified_text = min(
+        _contrast_ratio(hex_lookup[role_refs[fg]], hex_lookup[role_refs[bg]]) or 0.0
+        for fg, bg in text_pairs
+    )
+    min_verified_ui = min(
+        _contrast_ratio(hex_lookup[role_refs[fg]], hex_lookup[role_refs[bg]]) or 0.0
+        for fg, bg in ui_pairs
+    )
+
+    dtcg_color_map = {
+        role: {"$value": f"{{primitive.color.{ref}}}", "$type": "color"}
+        for role, ref in role_refs.items()
+    }
+    audit = {
+        "target": "AAA" if is_hc else "AA",
+        "normalTextMin": min_text,
+        "uiMin": min_ui,
+        "verifiedMinText": round(min_verified_text, 2),
+        "verifiedMinUi": round(min_verified_ui, 2),
+    }
+    return dtcg_color_map, audit
+
+
+def build_enterprise_tokens(design_system: dict, query: str = None) -> dict:
+    """Build a 3-layer W3C DTCG enterprise token document with WCAG-verified themes."""
+    colors = design_system.get("colors") or {}
+    typography = design_system.get("typography") or {}
+    style = design_system.get("style") or {}
+    dials = design_system.get("dials") or {}
+    source_identities = design_system.get("source_identities") or {}
+    derivation = (design_system.get("source_derivations") or {}).get("color_mode")
+    mode = design_system.get("color_mode") or "light"
+    if mode not in ("light", "dark"):
+        mode = "light"
+    project = design_system.get("project_name") or "PROJECT"
+
+    bg_rgb = _parse_color_rgb(colors.get("background")) or (
+        (15, 23, 42) if mode == "dark" else (248, 250, 252)
+    )
+    neutral_seed = colors.get("foreground") or colors.get("background") or _ENTERPRISE_FALLBACKS["neutral"]
+    scales = {
+        "primary": _generate_color_scale(colors.get("primary"), _ENTERPRISE_FALLBACKS["primary"], bg_rgb=bg_rgb),
+        "secondary": _generate_color_scale(colors.get("secondary"), _ENTERPRISE_FALLBACKS["secondary"], bg_rgb=bg_rgb),
+        "accent": _generate_color_scale(colors.get("accent"), _ENTERPRISE_FALLBACKS["accent"], bg_rgb=bg_rgb),
+        "neutral": _generate_color_scale(neutral_seed, _ENTERPRISE_FALLBACKS["neutral"], neutral=True, bg_rgb=bg_rgb),
+        "destructive": _generate_color_scale(colors.get("destructive"), _ENTERPRISE_FALLBACKS["destructive"], bg_rgb=bg_rgb),
+        "success": _generate_color_scale(_ENTERPRISE_FALLBACKS["success"], _ENTERPRISE_FALLBACKS["success"], bg_rgb=bg_rgb),
+        "warning": _generate_color_scale(_ENTERPRISE_FALLBACKS["warning"], _ENTERPRISE_FALLBACKS["warning"], bg_rgb=bg_rgb),
+        "info": _generate_color_scale(_ENTERPRISE_FALLBACKS["info"], _ENTERPRISE_FALLBACKS["info"], bg_rgb=bg_rgb),
+    }
+
+    hex_lookup = {"white": "#FFFFFF", "black": "#000000"}
+    primitive_color = {}
+    for family, scale in scales.items():
+        primitive_color[family] = {
+            stop: {"$value": hex_val, "$type": "color"}
+            for stop, hex_val in scale.items()
+        }
+        for stop, hex_val in scale.items():
+            hex_lookup[f"{family}.{stop}"] = hex_val
+    primitive_color["white"] = {"$value": "#FFFFFF", "$type": "color"}
+    primitive_color["black"] = {"$value": "#000000", "$type": "color"}
+
+    default_spacing = DIAL_TIERS["density"][1][2]["spacing"]
+    spacing_source = design_system.get("spacing_scale") or default_spacing
+    primitive_spacing = {"0": {"$value": "0", "$type": "dimension"}}
+    for key in ("xs", "sm", "md", "lg", "xl", "2xl", "3xl"):
+        px_val = spacing_source.get(key) or default_spacing[key]
+        primitive_spacing[key] = {"$value": px_val, "$type": "dimension"}
+
+    tailwind_config = typography.get("tailwind_config", "")
+    heading_font = _css_font_family(typography.get("heading", ""), tailwind_config) or '"Inter", sans-serif'
+    body_font = _css_font_family(typography.get("body", ""), tailwind_config) or '"Inter", sans-serif'
+
+    primitive = {
+        "color": primitive_color,
+        "spacing": primitive_spacing,
+        "fontSize": {
+            "xs": {"$value": "0.75rem", "$type": "dimension"},
+            "sm": {"$value": "0.875rem", "$type": "dimension"},
+            "base": {"$value": "1rem", "$type": "dimension"},
+            "lg": {"$value": "1.125rem", "$type": "dimension"},
+            "xl": {"$value": "1.25rem", "$type": "dimension"},
+            "2xl": {"$value": "1.5rem", "$type": "dimension"},
+            "3xl": {"$value": "1.875rem", "$type": "dimension"},
+            "4xl": {"$value": "2.25rem", "$type": "dimension"},
+            "5xl": {"$value": "3rem", "$type": "dimension"},
+        },
+        "fontFamily": {
+            "heading": {"$value": heading_font, "$type": "fontFamily"},
+            "body": {"$value": body_font, "$type": "fontFamily"},
+            "mono": {"$value": '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace', "$type": "fontFamily"},
+        },
+        "radius": {
+            "none": {"$value": "0", "$type": "dimension"},
+            "sm": {"$value": "0.125rem", "$type": "dimension"},
+            "default": {"$value": "0.25rem", "$type": "dimension"},
+            "md": {"$value": "0.375rem", "$type": "dimension"},
+            "lg": {"$value": "0.5rem", "$type": "dimension"},
+            "xl": {"$value": "0.75rem", "$type": "dimension"},
+            "2xl": {"$value": "1rem", "$type": "dimension"},
+            "full": {"$value": "9999px", "$type": "dimension"},
+        },
+        "shadow": {
+            "none": {"$value": "none", "$type": "shadow"},
+            "sm": {"$value": "0 1px 2px 0 rgb(0 0 0 / 0.05)", "$type": "shadow"},
+            "default": {"$value": "0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)", "$type": "shadow"},
+            "md": {"$value": "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)", "$type": "shadow"},
+            "lg": {"$value": "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)", "$type": "shadow"},
+            "xl": {"$value": "0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1)", "$type": "shadow"},
+        },
+        "duration": {
+            "fast": {"$value": "150ms", "$type": "duration"},
+            "normal": {"$value": "200ms", "$type": "duration"},
+            "slow": {"$value": "300ms", "$type": "duration"},
+            "slower": {"$value": "500ms", "$type": "duration"},
+        },
+        "zIndex": {
+            "base": {"$value": 0, "$type": "number"},
+            "dropdown": {"$value": 1000, "$type": "number"},
+            "sticky": {"$value": 1100, "$type": "number"},
+            "overlay": {"$value": 1150, "$type": "number"},
+            "modal": {"$value": 1200, "$type": "number"},
+            "popover": {"$value": 1300, "$type": "number"},
+            "tooltip": {"$value": 1400, "$type": "number"},
+        },
+        "breakpoint": {
+            "sm": {"$value": "640px", "$type": "dimension"},
+            "md": {"$value": "768px", "$type": "dimension"},
+            "lg": {"$value": "1024px", "$type": "dimension"},
+            "xl": {"$value": "1280px", "$type": "dimension"},
+            "2xl": {"$value": "1440px", "$type": "dimension"},
+        },
+    }
+
+    themes = {}
+    wcag_audit = {}
+    theme_descriptions = {
+        "light": "WCAG AA light theme semantic colors (>= 4.5:1 text, >= 3.0:1 UI).",
+        "dark": "WCAG AA dark theme semantic colors (>= 4.5:1 text, >= 3.0:1 UI).",
+        "high-contrast": "WCAG AAA high-contrast theme semantic colors (>= 7.0:1 text, >= 4.5:1 UI/borders).",
+    }
+    for theme_name in ("light", "dark", "high-contrast"):
+        theme_colors, audit = _build_theme_semantic_colors(
+            theme_name, colors, scales, hex_lookup, mode
+        )
+        themes[theme_name] = {
+            "$description": theme_descriptions[theme_name],
+            "semantic": {"color": theme_colors},
+        }
+        wcag_audit[theme_name] = audit
+
+    active_semantic_color = {
+        role: dict(token_obj)
+        for role, token_obj in themes[mode]["semantic"]["color"].items()
+    }
+
+    semantic = {
+        "color": active_semantic_color,
+        "spacing": {
+            "component-sm": {"$value": "{primitive.spacing.sm}", "$type": "dimension"},
+            "component": {"$value": "{primitive.spacing.md}", "$type": "dimension"},
+            "component-lg": {"$value": "{primitive.spacing.lg}", "$type": "dimension"},
+            "section-sm": {"$value": "{primitive.spacing.xl}", "$type": "dimension"},
+            "section": {"$value": "{primitive.spacing.2xl}", "$type": "dimension"},
+            "section-lg": {"$value": "{primitive.spacing.3xl}", "$type": "dimension"},
+        },
+        "typography": {
+            "font-heading": {"$value": "{primitive.fontFamily.heading}", "$type": "fontFamily"},
+            "font-body": {"$value": "{primitive.fontFamily.body}", "$type": "fontFamily"},
+            "font-mono": {"$value": "{primitive.fontFamily.mono}", "$type": "fontFamily"},
+            "heading-xl": {"$value": "{primitive.fontSize.4xl}", "$type": "dimension"},
+            "heading-lg": {"$value": "{primitive.fontSize.3xl}", "$type": "dimension"},
+            "heading": {"$value": "{primitive.fontSize.2xl}", "$type": "dimension"},
+            "body-lg": {"$value": "{primitive.fontSize.lg}", "$type": "dimension"},
+            "body": {"$value": "{primitive.fontSize.base}", "$type": "dimension"},
+            "body-sm": {"$value": "{primitive.fontSize.sm}", "$type": "dimension"},
+            "caption": {"$value": "{primitive.fontSize.xs}", "$type": "dimension"},
+        },
+        "radius": {
+            "control": {"$value": "{primitive.radius.md}", "$type": "dimension"},
+            "surface": {"$value": "{primitive.radius.lg}", "$type": "dimension"},
+            "pill": {"$value": "{primitive.radius.full}", "$type": "dimension"},
+        },
+        "shadow": {
+            "surface": {"$value": "{primitive.shadow.default}", "$type": "shadow"},
+            "surface-hover": {"$value": "{primitive.shadow.md}", "$type": "shadow"},
+            "overlay": {"$value": "{primitive.shadow.lg}", "$type": "shadow"},
+        },
+        "duration": {
+            "interactive": {"$value": "{primitive.duration.fast}", "$type": "duration"},
+            "transition": {"$value": "{primitive.duration.normal}", "$type": "duration"},
+            "modal": {"$value": "{primitive.duration.slow}", "$type": "duration"},
+        },
+        "zIndex": {
+            "dropdown": {"$value": "{primitive.zIndex.dropdown}", "$type": "number"},
+            "modal": {"$value": "{primitive.zIndex.modal}", "$type": "number"},
+            "tooltip": {"$value": "{primitive.zIndex.tooltip}", "$type": "number"},
+        },
+    }
+
+    component = {
+        "button": {
+            "bg": {"$value": "{semantic.color.primary}", "$type": "color"},
+            "fg": {"$value": "{semantic.color.primary-foreground}", "$type": "color"},
+            "hover-bg": {"$value": "{semantic.color.primary-hover}", "$type": "color"},
+            "active-bg": {"$value": "{semantic.color.primary-active}", "$type": "color"},
+            "secondary-bg": {"$value": "{semantic.color.secondary}", "$type": "color"},
+            "secondary-fg": {"$value": "{semantic.color.secondary-foreground}", "$type": "color"},
+            "secondary-hover-bg": {"$value": "{semantic.color.secondary-hover}", "$type": "color"},
+            "destructive-bg": {"$value": "{semantic.color.destructive}", "$type": "color"},
+            "destructive-fg": {"$value": "{semantic.color.destructive-foreground}", "$type": "color"},
+            "destructive-hover-bg": {"$value": "{semantic.color.destructive-hover}", "$type": "color"},
+            "outline-border": {"$value": "{semantic.color.border}", "$type": "color"},
+            "outline-fg": {"$value": "{semantic.color.foreground}", "$type": "color"},
+            "focus-ring": {"$value": "{semantic.color.ring}", "$type": "color"},
+            "padding-x": {"$value": "{semantic.spacing.component}", "$type": "dimension"},
+            "padding-y": {"$value": "{semantic.spacing.component-sm}", "$type": "dimension"},
+            "radius": {"$value": "{semantic.radius.control}", "$type": "dimension"},
+            "font-size": {"$value": "{semantic.typography.body-sm}", "$type": "dimension"},
+            "font-family": {"$value": "{semantic.typography.font-body}", "$type": "fontFamily"},
+            "duration": {"$value": "{semantic.duration.interactive}", "$type": "duration"},
+        },
+        "input": {
+            "bg": {"$value": "{semantic.color.background}", "$type": "color"},
+            "fg": {"$value": "{semantic.color.foreground}", "$type": "color"},
+            "border": {"$value": "{semantic.color.input}", "$type": "color"},
+            "placeholder": {"$value": "{semantic.color.muted-foreground}", "$type": "color"},
+            "focus-ring": {"$value": "{semantic.color.ring}", "$type": "color"},
+            "error-border": {"$value": "{semantic.color.destructive}", "$type": "color"},
+            "error-fg": {"$value": "{semantic.color.destructive}", "$type": "color"},
+            "disabled-bg": {"$value": "{semantic.color.muted}", "$type": "color"},
+            "disabled-fg": {"$value": "{semantic.color.muted-foreground}", "$type": "color"},
+            "padding-x": {"$value": "{semantic.spacing.component}", "$type": "dimension"},
+            "padding-y": {"$value": "{semantic.spacing.component-sm}", "$type": "dimension"},
+            "radius": {"$value": "{semantic.radius.control}", "$type": "dimension"},
+            "font-size": {"$value": "{semantic.typography.body-sm}", "$type": "dimension"},
+            "font-family": {"$value": "{semantic.typography.font-body}", "$type": "fontFamily"},
+        },
+        "card": {
+            "bg": {"$value": "{semantic.color.card}", "$type": "color"},
+            "fg": {"$value": "{semantic.color.card-foreground}", "$type": "color"},
+            "border": {"$value": "{semantic.color.border}", "$type": "color"},
+            "shadow": {"$value": "{semantic.shadow.surface}", "$type": "shadow"},
+            "hover-shadow": {"$value": "{semantic.shadow.surface-hover}", "$type": "shadow"},
+            "padding": {"$value": "{semantic.spacing.component-lg}", "$type": "dimension"},
+            "gap": {"$value": "{semantic.spacing.component}", "$type": "dimension"},
+            "radius": {"$value": "{semantic.radius.surface}", "$type": "dimension"},
+        },
+        "badge": {
+            "bg": {"$value": "{semantic.color.primary}", "$type": "color"},
+            "fg": {"$value": "{semantic.color.primary-foreground}", "$type": "color"},
+            "secondary-bg": {"$value": "{semantic.color.secondary}", "$type": "color"},
+            "secondary-fg": {"$value": "{semantic.color.secondary-foreground}", "$type": "color"},
+            "accent-bg": {"$value": "{semantic.color.accent}", "$type": "color"},
+            "accent-fg": {"$value": "{semantic.color.accent-foreground}", "$type": "color"},
+            "destructive-bg": {"$value": "{semantic.color.destructive}", "$type": "color"},
+            "destructive-fg": {"$value": "{semantic.color.destructive-foreground}", "$type": "color"},
+            "success-bg": {"$value": "{semantic.color.success}", "$type": "color"},
+            "success-fg": {"$value": "{semantic.color.success-foreground}", "$type": "color"},
+            "warning-bg": {"$value": "{semantic.color.warning}", "$type": "color"},
+            "warning-fg": {"$value": "{semantic.color.warning-foreground}", "$type": "color"},
+            "info-bg": {"$value": "{semantic.color.info}", "$type": "color"},
+            "info-fg": {"$value": "{semantic.color.info-foreground}", "$type": "color"},
+            "outline-border": {"$value": "{semantic.color.border}", "$type": "color"},
+            "outline-fg": {"$value": "{semantic.color.foreground}", "$type": "color"},
+            "padding-x": {"$value": "{semantic.spacing.component-sm}", "$type": "dimension"},
+            "padding-y": {"$value": "{primitive.spacing.xs}", "$type": "dimension"},
+            "radius": {"$value": "{semantic.radius.pill}", "$type": "dimension"},
+            "font-size": {"$value": "{semantic.typography.caption}", "$type": "dimension"},
+        },
+        "modal": {
+            "bg": {"$value": "{semantic.color.card}", "$type": "color"},
+            "fg": {"$value": "{semantic.color.card-foreground}", "$type": "color"},
+            "border": {"$value": "{semantic.color.border}", "$type": "color"},
+            "shadow": {"$value": "{semantic.shadow.overlay}", "$type": "shadow"},
+            "padding": {"$value": "{semantic.spacing.component-lg}", "$type": "dimension"},
+            "radius": {"$value": "{semantic.radius.surface}", "$type": "dimension"},
+            "z-index": {"$value": "{semantic.zIndex.modal}", "$type": "number"},
+            "duration": {"$value": "{semantic.duration.modal}", "$type": "duration"},
+        },
+    }
+
+    description = f"Enterprise 3-layer W3C DTCG design tokens for {project} ({mode} mode)."
+    if derivation == "derived-dark":
+        description += " Surface colors were derived for dark mode from the product palette."
+
+    return {
+        "$schema": TOKEN_SCHEMA,
+        "$description": description,
+        "$extensions": {
+            "uupm": {
+                "format": "enterprise",
+                "version": "1.0.0",
+                "layers": ["primitive", "semantic", "component"],
+                "query": query or "",
+                "project": project,
+                "category": design_system.get("category", "General"),
+                "colorMode": mode,
+                "style": {
+                    "id": style.get("id", ""),
+                    "name": style.get("name", ""),
+                },
+                "palette": {
+                    "source": source_identities.get("color"),
+                    "derivation": derivation or "native",
+                },
+                "typography": {
+                    "heading": typography.get("heading", ""),
+                    "body": typography.get("body", ""),
+                    "googleFontsUrl": typography.get("google_fonts_url", ""),
+                },
+                "dials": {
+                    "variance": dials.get("variance"),
+                    "motion": dials.get("motion"),
+                    "density": dials.get("density"),
+                    "densityLabel": dials.get("density_label") or "Standard",
+                },
+                "wcag": wcag_audit,
+            }
+        },
+        "primitive": primitive,
+        "semantic": semantic,
+        "component": component,
+        "themes": themes,
+    }
+
+
 # ============ MAIN ENTRY POINT ============
 def generate_design_system(query: str, project_name: str = None, output_format: str = "ascii",
                            persist: bool = False, page: str = None, output_dir: str = None,
@@ -1206,10 +1993,10 @@ def generate_design_system(query: str, project_name: str = None, output_format: 
         preview: If True, write a self-contained preview.html of this system
         lang: Optional preview language tag (for example, "ar" or "he")
         direction: Optional preview text direction ("ltr" or "rtl")
-        token_format: Optional "dtcg" or "css". When set, "text" is the token
-               document and persist writes tokens.json (and tokens.css for css)
-               next to MASTER.md. Tokens are master-level only; --page does not
-               emit page-specific token files.
+        token_format: Optional "dtcg", "css", or "enterprise". When set, "text"
+               is the token document and persist writes tokens.json (and
+               tokens.css for css) next to MASTER.md. Tokens are master-level
+               only; --page does not emit page-specific token files.
 
     Returns:
         dict with keys: "text" (formatted design system or token string),
@@ -1224,7 +2011,12 @@ def generate_design_system(query: str, project_name: str = None, output_format: 
         lang=lang, direction=direction,
     )
 
-    tokens = build_design_tokens(design_system) if token_format else None
+    if token_format == "enterprise":
+        tokens = build_enterprise_tokens(design_system, query=query)
+    elif token_format:
+        tokens = build_design_tokens(design_system)
+    else:
+        tokens = None
 
     persistence_result = None
     if persist:
@@ -1242,7 +2034,7 @@ def generate_design_system(query: str, project_name: str = None, output_format: 
 
     if token_format == "css":
         text = format_tokens_css(tokens)
-    elif token_format == "dtcg":
+    elif token_format in ("dtcg", "enterprise"):
         text = format_tokens_dtcg(tokens)
     elif output_format == "markdown":
         text = format_markdown(design_system)
@@ -1307,9 +2099,10 @@ def persist_design_system(design_system: dict, page: str = None, output_dir: str
         force: If True, overwrite an existing MASTER.md. If False (default) and
                MASTER.md already exists, persistence is skipped so prior design
                decisions aren't silently discarded.
-        token_format: Optional "dtcg" or "css". When set, also write tokens.json
-               next to MASTER.md (and tokens.css when css). Token files are
-               master-level only; --page does not emit page-specific tokens.
+        token_format: Optional "dtcg", "css", or "enterprise". When set, also
+               write tokens.json next to MASTER.md (and tokens.css when css).
+               Token files are master-level only; --page does not emit
+               page-specific tokens.
         tokens: Optional pre-built DTCG dict; built from design_system when omitted.
 
     Returns:
@@ -1344,7 +2137,12 @@ def persist_design_system(design_system: dict, page: str = None, output_dir: str
         pass
 
     if token_format:
-        token_doc = tokens if tokens is not None else build_design_tokens(design_system)
+        if tokens is not None:
+            token_doc = tokens
+        elif token_format == "enterprise":
+            token_doc = build_enterprise_tokens(design_system, query=page_query)
+        else:
+            token_doc = build_design_tokens(design_system)
         json_path = design_system_dir / "tokens.json"
         try:
             _write_persisted_file(json_path, format_tokens_dtcg(token_doc), force)
@@ -1421,7 +2219,10 @@ def format_master_md(design_system: dict, token_format: str = None) -> str:
     lines.append(f"**Generated:** {timestamp}")
     lines.append(f"**Category:** {design_system.get('category', 'General')}")
     if token_format:
-        lines.append("**Token files:** `tokens.json` (W3C Design Tokens Community Group JSON).")
+        if token_format == "enterprise":
+            lines.append("**Token files:** `tokens.json` (W3C DTCG 3-layer enterprise JSON with light/dark/high-contrast themes).")
+        else:
+            lines.append("**Token files:** `tokens.json` (W3C Design Tokens Community Group JSON).")
         if token_format == "css":
             lines.append("**CSS variables:** `tokens.css` (`:root` custom properties).")
         lines.append("Token files are master-level only; `--page` overrides do not emit tokens.")
