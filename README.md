@@ -839,6 +839,10 @@ python3 .claude/skills/ui-ux-pro-max/scripts/search.py "SaaS" --domain style --j
 
 [![Star History Chart](https://star-history.dera.page/svg?repos=nextlevelbuilder/ui-ux-pro-max-skill&type=Date)](https://star-history.dera.page/#nextlevelbuilder/ui-ux-pro-max-skill&Date)
 
+## Acknowledgments & Credits
+
+- Design engineering, animation, layout-shift, and UI quality skills incorporate and adapt open-source work from [AI Skills for UI](https://aiforui.dev/skills) ([emilkowalski/skills](https://github.com/emilkowalski/skills)) by **Emil Kowalski**, licensed under the [MIT License](THIRD_PARTY_NOTICES.md).
+
 ## License
 
 This project is licensed under the [MIT License](LICENSE).
@@ -846,5 +850,6 @@ This project is licensed under the [MIT License](LICENSE).
 ## Compatible Agents
 
 This skill works with:
+- [Antigravity](https://antigravity.google)
 - [Claude Code](https://claude.com/product/claude-code)
 - [AdaL](https://sylph.ai/) - Self-evolving AI coding agent ([Docs](https://docs.sylph.ai/) | [GitHub](https://github.com/SylphAI-Inc/adal-cli))

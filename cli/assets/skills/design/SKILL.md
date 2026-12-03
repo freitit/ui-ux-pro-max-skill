@@ -340,5 +340,5 @@ aspect ratios each model accepts). Live prices: https://uberllm.dev/models.
 
 ## Integration
 
-**Bundled sub-skills:** brand, design-system, ui-styling
-**Related Skills:** ui-ux-pro-max
+**Bundled sub-skills:** brand, design-system, ui-styling, ui-craft, prototype
+**Related Skills:** ui-ux-pro-max, ask-ui-ux

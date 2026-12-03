@@ -240,6 +240,25 @@ Then synthesize the design system + detailed searches and implement.
 | Layout breaks on small screens | `references/quick-reference.md` §5: `mobile-first` + `breakpoint-consistency` |
 | Performance / jank | `references/quick-reference.md` §3: `virtualize-lists` + `main-thread-budget` + `debounce-throttle` |
 
+## Companion Skills & Handoffs
+
+Route or chain seamlessly with sibling skills when a task goes beyond design-intelligence search:
+
+| Need | Companion Skill(s) |
+| --- | --- |
+| Unclear starting point or multi-stage workflow | `ask-ui-ux` |
+| Design tokens (`--tokens`) & component specs | `design-system` |
+| Brand identity, voice & guidelines | `brand` |
+| Logos, icons, mockups, banners, presentations | `design`, `banner-design`, `slides` |
+| shadcn/ui & Tailwind component styling | `ui-styling` |
+| Explore divergent UI directions behind a live picker | `prototype` |
+| Pick frontend UI libraries (toasts, drawers, charts, tables) | `pick-ui-library` |
+| Component polish, craft & micro-interactions | `ui-craft` |
+| Web / React Native motion, choreography, gestures & mobile polish | `animate`, `choreograph`, `gestures`, `apple-design`, `mobile-native`, `animate-expo`, `animation-vocabulary`, `ask-sonner` |
+| Stress-test worst-case data, CLS, perf & motion audits | `break-ui`, `fix-layout-shift`, `animation-performance`, `review-animations`, `improve-animations`, `find-animation-opportunities`, `remove-animations` |
+| Save session UI corrections into durable rules | `learn-taste` |
+| Native Swift / Swift 6 code | `write-swift` |
+
 ## Before Delivering App UI
 
 Read `references/pro-rules.md` and run through its canonical Pre-Delivery Checklist. It covers icon/visual-element discipline, interaction feedback, light/dark contrast, safe-area layout, and accessibility — scoped to native/mobile app UI (iOS/Android/React Native/Flutter).

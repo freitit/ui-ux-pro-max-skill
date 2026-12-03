@@ -103,10 +103,13 @@ node scripts/validate-tokens.cjs --dir src/
 
 ## Integration
 
+**With ui-ux-pro-max:** Generate system direction and export tokens via `--design-system --tokens dtcg|css`
 **With brand:** Extract primitives from brand colors/typography
 **With ui-styling:** Component tokens → Tailwind config
+**With ui-craft:** Align motion/interaction polish defaults with component specs
+**With learn-taste:** Capture session token/craft corrections into `DESIGN.md` or `MASTER.md`
 
-**Skill Dependencies:** brand, ui-styling
+**Skill Dependencies:** ui-ux-pro-max, brand, ui-styling, ui-craft, learn-taste
 **Primary Agents:** ui-ux-designer, frontend-developer
 
 ## Slide System
