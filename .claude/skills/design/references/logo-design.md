@@ -35,6 +35,8 @@ python3 scripts/logo/search.py "healthcare medical" --domain industry
 
 **ALWAYS** use white background for output logos.
 
+> **Antigravity Subscription Mode:** When running in Antigravity, invoke the built-in `image-generator` subagent (`TypeName="image-generator"`) with the design brief prompt (enforcing white background) to generate logos using the Gemini model in your Antigravity subscription—no `GEMINI_API_KEY` required. Use `scripts/logo/generate.py` only outside Antigravity or when explicitly using `--provider atlas`, `muapi`, or `uberllm`.
+
 ```bash
 python3 scripts/logo/generate.py --brand "TechFlow" --style minimalist --industry tech
 python3 scripts/logo/generate.py --prompt "coffee shop vintage badge" --style vintage

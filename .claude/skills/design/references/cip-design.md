@@ -37,6 +37,8 @@ python3 scripts/cip/search.py "office reception" --domain mockup
 
 ### Generate Mockups
 
+> **Antigravity Subscription Mode:** When running in Antigravity, invoke the built-in `image-generator` subagent (`TypeName="image-generator"`) with the CIP brief and logo file path to generate mockups using the Gemini model in your Antigravity subscription—no `GEMINI_API_KEY` required. Use `scripts/cip/generate.py` only outside Antigravity.
+
 ```bash
 # With logo (RECOMMENDED - uses image editing)
 python3 scripts/cip/generate.py --brand "TopGroup" --logo /path/to/logo.png --deliverable "business card" --industry "consulting"
