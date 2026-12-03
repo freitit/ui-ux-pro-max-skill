@@ -7,10 +7,20 @@ NO hardcoded colors, fonts, or spacing allowed
 """
 
 import argparse
+import io
 import json
+import os
+import re
+import sys
 from html import escape
 from pathlib import Path
 from datetime import datetime
+from urllib.parse import quote_plus
+
+if sys.stdout and getattr(sys.stdout, "encoding", None) and sys.stdout.encoding.lower() != "utf-8" and hasattr(sys.stdout, "buffer"):
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+if sys.stderr and getattr(sys.stderr, "encoding", None) and sys.stderr.encoding.lower() != "utf-8" and hasattr(sys.stderr, "buffer"):
+    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
 
 
 def _e(value, default=''):
@@ -28,12 +38,308 @@ def _safe_url(url, default='#'):
         return escape(str(url), quote=True)
     return default
 
+
+def _find_project_root(project_root=None):
+    """Resolve the target project root directory.
+
+    Precedence:
+      1. Explicit project_root argument (--project-root)
+      2. DESIGN_SYSTEM_PROJECT_ROOT environment variable
+      3. Ancestor marker walk from cwd (assets/design-tokens.json,
+         assets/design-tokens.css, package.json, .git)
+      4. Current working directory
+    """
+    if project_root is not None and str(project_root).strip():
+        return Path(str(project_root).strip()).expanduser().resolve()
+    override = os.environ.get("DESIGN_SYSTEM_PROJECT_ROOT", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    start = Path.cwd().resolve()
+    markers = (
+        Path("assets") / "design-tokens.json",
+        Path("assets") / "design-tokens.css",
+        Path("package.json"),
+        Path(".git"),
+    )
+    for candidate in (start, *start.parents):
+        if any((candidate / marker).exists() for marker in markers):
+            return candidate
+    return start
+
+
 # Paths
-SCRIPT_DIR = Path(__file__).parent
+SCRIPT_DIR = Path(__file__).resolve().parent
 DATA_DIR = SCRIPT_DIR.parent / "data"
-TOKENS_CSS = Path(__file__).resolve().parents[4] / "assets" / "design-tokens.css"
-TOKENS_JSON = Path(__file__).resolve().parents[4] / "assets" / "design-tokens.json"
-OUTPUT_DIR = Path(__file__).resolve().parents[4] / "assets" / "designs" / "slides"
+PROJECT_ROOT = _find_project_root()
+TOKENS_CSS = PROJECT_ROOT / "assets" / "design-tokens.css"
+TOKENS_JSON = PROJECT_ROOT / "assets" / "design-tokens.json"
+OUTPUT_DIR = PROJECT_ROOT / "assets" / "designs" / "slides"
+
+DEFAULT_FONT_SPECS = {
+    "heading": {
+        "family": "Space Grotesk",
+        "weights": [500, 600, 700],
+        "stack": "'Space Grotesk', sans-serif",
+    },
+    "body": {
+        "family": "Inter",
+        "weights": [400, 500, 600],
+        "stack": "'Inter', sans-serif",
+    },
+    "mono": {
+        "family": "JetBrains Mono",
+        "weights": [400],
+        "stack": "'JetBrains Mono', monospace",
+    },
+}
+
+GENERIC_CSS_FONTS = frozenset({
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "ui-serif",
+    "ui-sans-serif",
+    "ui-monospace",
+    "ui-rounded",
+    "emoji",
+    "math",
+    "fangsong",
+    "-apple-system",
+    "blinkmacsystemfont",
+    "inherit",
+    "initial",
+    "unset",
+    "revert",
+    "none",
+})
+
+_FONT_ROLE_ALIASES = {
+    "heading": ("heading", "display"),
+    "body": ("body", "sans"),
+    "mono": ("mono", "code", "monospace"),
+}
+
+_FONT_CONTAINERS = (
+    ("semantic", "typography", "font"),
+    ("typography", "font"),
+    ("semantic", "font"),
+    ("font",),
+    ("primitive", "fontFamily"),
+    ("primitive", "font"),
+)
+
+_UNSAFE_FONT_CHARS_RE = re.compile(r"[{};<>\r\n\x00'\"\\():/*]")
+_DTCG_REF_RE = re.compile(r"^\{([A-Za-z0-9_.-]+)\}$")
+
+
+def _resolve_tokens_css_href(project_root, output_path=None):
+    """Compute relative POSIX path from the HTML output directory to assets/design-tokens.css."""
+    tokens_css = (Path(project_root) / "assets" / "design-tokens.css").resolve()
+    if output_path is not None:
+        output_dir = Path(output_path).resolve().parent
+    else:
+        output_dir = (Path(project_root) / "assets" / "designs" / "slides").resolve()
+    try:
+        rel = os.path.relpath(tokens_css, start=output_dir)
+        return Path(rel).as_posix()
+    except ValueError:
+        return tokens_css.as_uri()
+
+
+def _lookup_token_path(tokens, keys):
+    """Walk nested dict keys safely, returning the target node or None."""
+    current = tokens
+    for key in keys:
+        if not isinstance(current, dict) or key not in current:
+            return None
+        current = current[key]
+    return current
+
+
+def _unwrap_token_value(node):
+    """Extract $value or value from a DTCG token object, or return plain value."""
+    if isinstance(node, dict):
+        if "$value" in node:
+            return node["$value"]
+        if "value" in node:
+            return node["value"]
+        return None
+    return node
+
+
+def _resolve_token_ref(value, tokens, _seen=None):
+    """Resolve DTCG {a.b.c} token references recursively with cycle detection."""
+    if not isinstance(value, str):
+        return value
+    stripped = value.strip()
+    match = _DTCG_REF_RE.match(stripped)
+    if not match:
+        return value
+    ref_path = match.group(1)
+    seen = set() if _seen is None else set(_seen)
+    if ref_path in seen or len(seen) >= 16:
+        return None
+    seen.add(ref_path)
+    target = _lookup_token_path(tokens, ref_path.split("."))
+    if target is None:
+        return None
+    unwrapped = _unwrap_token_value(target)
+    if unwrapped is None:
+        return None
+    if isinstance(unwrapped, str) and _DTCG_REF_RE.match(unwrapped.strip()):
+        return _resolve_token_ref(unwrapped, tokens, seen)
+    return unwrapped
+
+
+def _parse_font_stack(raw_value, role):
+    """Sanitize a font stack (string or list) into webfont family + safe CSS stack."""
+    if isinstance(raw_value, list):
+        parts = []
+        for item in raw_value:
+            if not isinstance(item, str):
+                return None
+            parts.append(item)
+    elif isinstance(raw_value, str):
+        parts = raw_value.split(",")
+    else:
+        return None
+
+    cleaned_parts = []
+    webfonts = []
+    for part in parts:
+        cleaned = part.strip().strip("'\"").strip()
+        if not cleaned:
+            continue
+        if _UNSAFE_FONT_CHARS_RE.search(cleaned) or cleaned.lower().startswith("var("):
+            return None
+        cleaned_parts.append(cleaned)
+        if cleaned.lower() not in GENERIC_CSS_FONTS:
+            webfonts.append(cleaned)
+
+    if not cleaned_parts:
+        return None
+
+    formatted_stack = []
+    for name in cleaned_parts:
+        if name.lower() in GENERIC_CSS_FONTS:
+            formatted_stack.append(name.lower() if name.lower() != "blinkmacsystemfont" else "BlinkMacSystemFont")
+        else:
+            formatted_stack.append(f"'{name}'")
+
+    if webfonts and all(p.lower() not in GENERIC_CSS_FONTS for p in cleaned_parts):
+        formatted_stack.append("monospace" if role == "mono" else "sans-serif")
+
+    return {
+        "family": webfonts[0] if webfonts else None,
+        "stack": ", ".join(formatted_stack),
+    }
+
+
+def _find_role_font_value(tokens, role):
+    """Look up a font token for a semantic role across supported token schemas."""
+    aliases = _FONT_ROLE_ALIASES[role]
+    for alias in aliases:
+        for container in _FONT_CONTAINERS:
+            node = _lookup_token_path(tokens, (*container, alias))
+            if node is None:
+                continue
+            unwrapped = _unwrap_token_value(node)
+            if unwrapped is None:
+                continue
+            resolved = _resolve_token_ref(unwrapped, tokens)
+            if resolved is None:
+                continue
+            parsed = _parse_font_stack(resolved, role)
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _build_google_fonts_links(font_entries):
+    """Build Google Fonts <link> HTML tags for extracted webfonts."""
+    if not font_entries:
+        return ""
+    params = []
+    for entry in font_entries:
+        weights_str = ";".join(str(w) for w in entry["weights"])
+        params.append(f"family={quote_plus(entry['family'])}:wght@{weights_str}")
+    url = f"https://fonts.googleapis.com/css2?{'&'.join(params)}&display=swap"
+    return (
+        "\n    <!-- Brand Fonts -->\n"
+        '    <link rel="preconnect" href="https://fonts.googleapis.com">\n'
+        f'    <link href="{escape(url, quote=True)}" rel="stylesheet">\n'
+    )
+
+
+def _extract_font_config(tokens_json_path):
+    """Extract font links and CSS fallback stacks from assets/design-tokens.json."""
+    tokens = None
+    if tokens_json_path is not None:
+        try:
+            raw_text = Path(tokens_json_path).read_text(encoding="utf-8")
+            parsed_json = json.loads(raw_text)
+            if isinstance(parsed_json, dict):
+                tokens = parsed_json
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            tokens = None
+
+    extracted = {}
+    if tokens is not None:
+        for role in ("heading", "body", "mono"):
+            found = _find_role_font_value(tokens, role)
+            if found is not None:
+                extracted[role] = found
+
+    if not extracted:
+        default_entries = [
+            {"family": spec["family"], "weights": list(spec["weights"])}
+            for spec in (
+                DEFAULT_FONT_SPECS["heading"],
+                DEFAULT_FONT_SPECS["body"],
+                DEFAULT_FONT_SPECS["mono"],
+            )
+        ]
+        return {
+            "font_links": _build_google_fonts_links(default_entries),
+            "heading_fallback": DEFAULT_FONT_SPECS["heading"]["stack"],
+            "body_fallback": DEFAULT_FONT_SPECS["body"]["stack"],
+        }
+
+    merged_entries = []
+    by_family_lower = {}
+    for role in ("heading", "body", "mono"):
+        if role in extracted:
+            role_data = extracted[role]
+            family = role_data.get("family")
+            if not family:
+                continue
+        elif role in ("heading", "body"):
+            family = DEFAULT_FONT_SPECS[role]["family"]
+        else:
+            continue
+
+        weights = DEFAULT_FONT_SPECS[role]["weights"]
+        key = family.lower()
+        if key in by_family_lower:
+            existing = by_family_lower[key]
+            existing["weights"] = sorted(set(existing["weights"]) | set(weights))
+        else:
+            entry = {"family": family, "weights": sorted(set(weights))}
+            by_family_lower[key] = entry
+            merged_entries.append(entry)
+
+    return {
+        "font_links": _build_google_fonts_links(merged_entries),
+        "heading_fallback": extracted.get("heading", {}).get(
+            "stack", DEFAULT_FONT_SPECS["heading"]["stack"]
+        ),
+        "body_fallback": extracted.get("body", {}).get(
+            "stack", DEFAULT_FONT_SPECS["body"]["stack"]
+        ),
+    }
 
 # ============ BRAND-COMPLIANT SLIDE TEMPLATE ============
 # ALL values reference CSS variables from design-tokens.css
@@ -44,11 +350,7 @@ SLIDE_TEMPLATE = '''<!DOCTYPE html>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{title}</title>
-
-    <!-- Brand Fonts -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
-
+{font_links}
     <!-- Design Tokens - SINGLE SOURCE OF TRUTH -->
     <link rel="stylesheet" href="{tokens_css_path}">
 
@@ -70,7 +372,7 @@ SLIDE_TEMPLATE = '''<!DOCTYPE html>
         }}
 
         body {{
-            font-family: var(--typography-font-body);
+            font-family: var(--typography-font-body, var(--font-body, var(--primitive-fontFamily-body, var(--primitive-font-body, {body_font_fallback}))));
             background: var(--color-background);
             color: var(--color-foreground);
             line-height: var(--primitive-lineHeight-relaxed);
@@ -121,7 +423,7 @@ SLIDE_TEMPLATE = '''<!DOCTYPE html>
 
         /* Typography - MUST use token fonts and sizes */
         h1, h2, h3, h4, h5, h6 {{
-            font-family: var(--typography-font-heading);
+            font-family: var(--typography-font-heading, var(--font-heading, var(--primitive-fontFamily-heading, var(--primitive-font-heading, {heading_font_fallback}))));
             font-weight: var(--primitive-fontWeight-bold);
             line-height: var(--primitive-lineHeight-tight);
         }}
@@ -185,7 +487,7 @@ SLIDE_TEMPLATE = '''<!DOCTYPE html>
             border-radius: var(--button-primary-radius);
             font-size: var(--button-primary-font-size);
             font-weight: var(--button-primary-font-weight);
-            font-family: var(--typography-font-body);
+            font-family: var(--typography-font-body, var(--font-body, var(--primitive-fontFamily-body, var(--primitive-font-body, {body_font_fallback}))));
             text-decoration: none;
             cursor: pointer;
             border: none;
@@ -236,7 +538,7 @@ SLIDE_TEMPLATE = '''<!DOCTYPE html>
         }}
 
         .metric-value {{
-            font-family: var(--typography-font-heading);
+            font-family: var(--typography-font-heading, var(--font-heading, var(--primitive-fontFamily-heading, var(--primitive-font-heading, {heading_font_fallback}))));
             font-size: var(--primitive-fontSize-6xl);
             font-weight: var(--primitive-fontWeight-bold);
             background: var(--primitive-gradient-primary);
@@ -331,7 +633,7 @@ SLIDE_TEMPLATE = '''<!DOCTYPE html>
         }}
 
         .chart-title {{
-            font-family: var(--typography-font-heading);
+            font-family: var(--typography-font-heading, var(--font-heading, var(--primitive-fontFamily-heading, var(--primitive-font-heading, {heading_font_fallback}))));
             font-size: var(--primitive-fontSize-xl);
             color: var(--color-foreground);
             margin-bottom: var(--primitive-spacing-4);
@@ -634,7 +936,13 @@ SLIDE_GENERATORS = {
 }
 
 
-def generate_deck(slides_data, title="Pitch Deck"):
+def generate_deck(
+    slides_data,
+    title="Pitch Deck",
+    output_path=None,
+    project_root=None,
+    tokens_json_path=None,
+):
     """Generate complete deck from slide data list"""
     slides_html = ""
     for slide in slides_data:
@@ -645,13 +953,22 @@ def generate_deck(slides_data, title="Pitch Deck"):
         else:
             print(f"Warning: Unknown slide type '{slide_type}'")
 
-    # Calculate relative path to tokens CSS
-    tokens_rel_path = "../../../assets/design-tokens.css"
+    resolved_root = _find_project_root(project_root)
+    resolved_tokens_json = (
+        Path(tokens_json_path).expanduser().resolve()
+        if tokens_json_path is not None
+        else (resolved_root / "assets" / "design-tokens.json")
+    )
+    tokens_rel_path = _resolve_tokens_css_href(resolved_root, output_path=output_path)
+    font_config = _extract_font_config(resolved_tokens_json)
 
     return SLIDE_TEMPLATE.format(
         title=escape(str(title)),
-        tokens_css_path=tokens_rel_path,
-        slides_content=slides_html
+        font_links=font_config["font_links"],
+        tokens_css_path=escape(tokens_rel_path, quote=True),
+        heading_font_fallback=font_config["heading_fallback"],
+        body_font_fallback=font_config["body_fallback"],
+        slides_content=slides_html,
     )
 
 
@@ -660,8 +977,11 @@ def main():
     parser.add_argument("--json", "-j", help="JSON file with slide data")
     parser.add_argument("--output", "-o", help="Output HTML file path")
     parser.add_argument("--demo", action="store_true", help="Generate demo deck")
+    parser.add_argument("--project-root", help="Project root directory containing assets/")
 
     args = parser.parse_args()
+    project_root = _find_project_root(args.project_root)
+    output_dir = project_root / "assets" / "designs" / "slides"
 
     if args.demo:
         # Demo deck showcasing all slide types
@@ -744,10 +1064,19 @@ def main():
             }
         ]
 
-        html = generate_deck(demo_slides, "ClaudeKit Marketing - Pitch Deck")
+        output_path = (
+            Path(args.output)
+            if args.output
+            else output_dir / f"demo-pitch-{datetime.now().strftime('%y%m%d')}.html"
+        )
+        html = generate_deck(
+            demo_slides,
+            "ClaudeKit Marketing - Pitch Deck",
+            output_path=output_path,
+            project_root=project_root,
+        )
 
-        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        output_path = OUTPUT_DIR / f"demo-pitch-{datetime.now().strftime('%y%m%d')}.html"
+        output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(html, encoding='utf-8')
         print(f"Demo deck generated: {output_path}")
 
@@ -755,9 +1084,18 @@ def main():
         with open(args.json, 'r', encoding='utf-8') as f:
             data = json.load(f)
 
-        html = generate_deck(data.get('slides', []), data.get('title', 'Presentation'))
+        output_path = (
+            Path(args.output)
+            if args.output
+            else output_dir / f"deck-{datetime.now().strftime('%y%m%d-%H%M')}.html"
+        )
+        html = generate_deck(
+            data.get('slides', []),
+            data.get('title', 'Presentation'),
+            output_path=output_path,
+            project_root=project_root,
+        )
 
-        output_path = Path(args.output) if args.output else OUTPUT_DIR / f"deck-{datetime.now().strftime('%y%m%d-%H%M')}.html"
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(html, encoding='utf-8')
         print(f"Deck generated: {output_path}")
