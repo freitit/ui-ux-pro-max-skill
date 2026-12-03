@@ -334,3 +334,12 @@ export function LoginForm() {
 - Tailwind UI: https://tailwindui.com
 - Headless UI: https://headlessui.com
 - v0 (AI UI Generator): https://v0.dev
+
+## Related Skills
+
+- **Design system, palette & UX rules**: `ui-ux-pro-max` (`--design-system`, `--domain ux`)
+- **Design tokens & specs**: `design-system`
+- **Library selection (drawers, toasts, charts, virtualization)**: `pick-ui-library`
+- **Component craft, micro-interactions & polish**: `ui-craft`, `animate`
+- **Verification & mobile polish**: `break-ui`, `fix-layout-shift`, `mobile-native`
+- **Routing across the suite**: `ask-ui-ux`

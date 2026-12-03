@@ -13,13 +13,14 @@ test('dry-run plan lists the install actions for one platform', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'uipro-dry-run-'));
 
   const actions = await planPlatformInstallActions(scratch, 'claude');
+  const subSkills = await listBundledSubSkills();
 
   const joined = actions.join('\n');
   expect(joined).toContain(
     join(scratch, '.claude', 'skills', 'ui-ux-pro-max', 'SKILL.md')
   );
   expect(joined).toContain('Would copy data + scripts:');
-  expect(joined).toContain('Would copy 6 sub-skills (');
+  expect(joined).toContain(`Would copy ${subSkills.length} sub-skills (`);
 });
 
 test('dry-run plan writes nothing to the target directory', async () => {
@@ -112,45 +113,49 @@ test('dry-run plan supports the zcode platform layout', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'uipro-dry-run-zcode-'));
 
   const actions = await planPlatformInstallActions(scratch, 'zcode');
+  const subSkills = await listBundledSubSkills();
 
   const joined = actions.join('\n');
   expect(joined).toContain(
     join(scratch, '.zcode', 'skills', 'ui-ux-pro-max', 'SKILL.md')
   );
   expect(joined).toContain('Would copy data + scripts:');
-  expect(joined).toContain('Would copy 6 sub-skills (');
+  expect(joined).toContain(`Would copy ${subSkills.length} sub-skills (`);
 });
 
 test('dry-run plan supports the kimi platform layout', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'uipro-dry-run-kimi-'));
 
   const actions = await planPlatformInstallActions(scratch, 'kimi');
+  const subSkills = await listBundledSubSkills();
 
   const joined = actions.join('\n');
   expect(joined).toContain(
     join(scratch, '.kimi-code', 'skills', 'ui-ux-pro-max', 'SKILL.md')
   );
   expect(joined).toContain('Would copy data + scripts:');
-  expect(joined).toContain('Would copy 6 sub-skills (');
+  expect(joined).toContain(`Would copy ${subSkills.length} sub-skills (`);
 });
 
 test('dry-run plan supports the minimax platform layout', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'uipro-dry-run-minimax-'));
 
   const actions = await planPlatformInstallActions(scratch, 'minimax');
+  const subSkills = await listBundledSubSkills();
 
   const joined = actions.join('\n');
   expect(joined).toContain(
     join(scratch, '.minimax', 'skills', 'ui-ux-pro-max', 'SKILL.md')
   );
   expect(joined).toContain('Would copy data + scripts:');
-  expect(joined).toContain('Would copy 6 sub-skills (');
+  expect(joined).toContain(`Would copy ${subSkills.length} sub-skills (`);
 });
 
 test('dry-run plan keeps amazonq data and sub-skills out of the rules folder', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'uipro-dry-run-amazonq-'));
 
   const actions = await planPlatformInstallActions(scratch, 'amazonq');
+  const subSkills = await listBundledSubSkills();
 
   expect(actions[0]).toBe(
     `Would write: ${join(scratch, '.amazonq', 'rules', 'ui-ux-pro-max.md')}`
@@ -158,7 +163,7 @@ test('dry-run plan keeps amazonq data and sub-skills out of the rules folder', a
   expect(actions[1]).toBe(
     `Would copy data + scripts: ${join(scratch, '.amazonq', 'skills', 'ui-ux-pro-max')}`
   );
-  expect(actions[2]).toMatch(/^Would copy 6 sub-skills \(/);
+  expect(actions[2].startsWith(`Would copy ${subSkills.length} sub-skills (`)).toBe(true);
   expect(actions[2].endsWith(`: ${join(scratch, '.amazonq', 'skills')}`)).toBe(true);
 });
 
@@ -166,13 +171,29 @@ test('dry-run plan supports the openclaw platform layout', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'uipro-dry-run-openclaw-'));
 
   const actions = await planPlatformInstallActions(scratch, 'openclaw');
+  const subSkills = await listBundledSubSkills();
 
   const joined = actions.join('\n');
   expect(joined).toContain(
     join(scratch, '.agents', 'skills', 'ui-ux-pro-max', 'SKILL.md')
   );
   expect(joined).toContain('Would copy data + scripts:');
-  expect(joined).toContain('Would copy 6 sub-skills (');
+  expect(joined).toContain(`Would copy ${subSkills.length} sub-skills (`);
+});
+
+test('dry-run plan supports the antigravity platform layout', async () => {
+  const scratch = await mkdtemp(join(tmpdir(), 'uipro-dry-run-antigravity-'));
+
+  const actions = await planPlatformInstallActions(scratch, 'antigravity');
+  const subSkills = await listBundledSubSkills();
+
+  const joined = actions.join('\n');
+  expect(joined).toContain(
+    join(scratch, '.agents', 'skills', 'ui-ux-pro-max', 'SKILL.md')
+  );
+  expect(joined).toContain('Would copy data + scripts:');
+  expect(joined).toContain(`Would copy ${subSkills.length} sub-skills (`);
+  expect(actions[2].endsWith(`: ${join(scratch, '.agents', 'skills')}`)).toBe(true);
 });
 
 test('dry-run plan for all platforms covers every unique layout', async () => {

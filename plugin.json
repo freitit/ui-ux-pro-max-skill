@@ -1,0 +1,9 @@
+{
+  "name": "ui-ux-pro-max",
+  "version": "2.15.0",
+  "author": "nextlevelbuilder",
+  "description": "Unified UI/UX design intelligence, component craft, motion, mobile polish, and UI quality audit suite (28 interconnected skills). Includes searchable databases of styles, palettes, typography, charts, UX guidelines, and craft workflows.",
+  "skills": [
+    "./.claude/skills"
+  ]
+}

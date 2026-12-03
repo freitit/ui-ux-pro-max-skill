@@ -639,6 +639,10 @@ python3 .claude/skills/ui-ux-pro-max/scripts/search.py "SaaS" --domain style --j
 
 [![Biểu đồ lịch sử lượt sao](https://star-history.dera.page/svg?repos=nextlevelbuilder/ui-ux-pro-max-skill&type=Date)](https://star-history.dera.page/#nextlevelbuilder/ui-ux-pro-max-skill&Date)
 
+## Ghi nhận & Nguồn tham khảo
+
+- Các kỹ năng về design engineering, animation, tối ưu hiệu năng và kiểm thử giao diện được tích hợp và điều chỉnh từ dự án mã nguồn mở [AI Skills for UI](https://aiforui.dev/skills) ([emilkowalski/skills](https://github.com/emilkowalski/skills)) của **Emil Kowalski**, phát hành theo [Giấy phép MIT](THIRD_PARTY_NOTICES.md).
+
 ## Giấy phép
 
 Dự án này được phát hành theo [Giấy phép MIT](LICENSE).
@@ -647,5 +651,6 @@ Dự án này được phát hành theo [Giấy phép MIT](LICENSE).
 
 Kỹ năng này hoạt động với:
 
+- [Antigravity](https://antigravity.google)
 - [Claude Code](https://claude.com/product/claude-code)
 - [AdaL](https://sylph.ai/) — AI coding agent có khả năng tự tiến hóa ([Tài liệu](https://docs.sylph.ai/) | [GitHub](https://github.com/SylphAI-Inc/adal-cli))
