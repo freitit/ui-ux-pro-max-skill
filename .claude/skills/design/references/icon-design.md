@@ -10,6 +10,8 @@ AI-powered SVG icon generation using Gemini 3.1 Pro Preview. 15 styles, 12 categ
 
 ## Commands
 
+> **Antigravity Subscription Mode:** When running in Antigravity, you can generate SVG XML directly using your active subscription model and save `.svg` files directly—no `GEMINI_API_KEY` or `scripts/icon/generate.py` required.
+
 ### Generate Single Icon
 
 ```bash

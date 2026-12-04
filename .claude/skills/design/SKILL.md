@@ -64,6 +64,8 @@ python3 scripts/logo/search.py "healthcare medical" --domain industry
 
 **ALWAYS** generate output logo images with white background.
 
+> **Antigravity Subscription Mode:** When running in Antigravity (where the `image-generator` subagent is available), use `invoke_subagent` with `TypeName="image-generator"` and the crafted prompt (including white background) to generate logos using the Gemini model in your Antigravity subscription—no `GEMINI_API_KEY` required. Only use `scripts/logo/generate.py` when running outside Antigravity or when explicitly using an external provider (`atlas`, `muapi`, `uberllm`).
+
 ```bash
 python3 scripts/logo/generate.py --brand "TechFlow" --style minimalist --industry tech
 python3 scripts/logo/generate.py --prompt "coffee shop vintage badge" --style vintage
@@ -97,6 +99,8 @@ python3 scripts/cip/search.py "office reception" --domain mockup
 ```
 
 ### CIP: Generate Mockups
+
+> **Antigravity Subscription Mode:** When running in Antigravity (where the `image-generator` subagent is available), use `invoke_subagent` with `TypeName="image-generator"` (passing the logo path/brief in the prompt) to generate CIP mockups using the Gemini model in your Antigravity subscription—no `GEMINI_API_KEY` required. Use `scripts/cip/generate.py` only when running outside Antigravity.
 
 ```bash
 # With logo (RECOMMENDED)
@@ -222,6 +226,7 @@ python3 scripts/icon/generate.py --prompt "user profile" --sizes "16,24,32,48" -
 | gradient | Modern brands, SaaS |
 
 **Model:** `gemini-3.1-pro-preview` — text-only output (SVG is XML text). No image generation API needed.
+> **Antigravity Subscription Mode:** When running in Antigravity, generate the SVG XML directly using your active subscription model and write the `.svg` file(s) directly—no `GEMINI_API_KEY` or `scripts/icon/generate.py` required.
 
 ## Social Photos (Built-in)
 
